@@ -1,7 +1,7 @@
 ## NeoNite
 
 _Uniting the player, an vibecoded PMMP Api 2.0.0 that support MCPE 0.14.0 up to 1.1.7.
-Its stable enough to play for survival_
+Its stable enough to play for survival, also the code itself is based on PocketMine-MP, Genisys, and GenisysPro_
 
 ## Requirement
 
