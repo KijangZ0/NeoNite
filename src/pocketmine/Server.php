@@ -1889,6 +1889,7 @@ class Server{
 
                         $this->queryRegenerateTask = new QueryRegenerateEvent($this, 5);
 
+						//who need synapse anyway...
                         $this->network->registerInterface(new RaklibInterface($this));
 
                         $this->pluginManager->loadPlugins($this->pluginPath);

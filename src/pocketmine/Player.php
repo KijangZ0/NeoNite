@@ -2026,6 +2026,7 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
 
         }
 
+		//just making mobile player can interact like on vanilla
         public function canInteract(Vector3 $pos, $maxDistance, $maxDiff = M_PI){
                 $eyePos = $this->getPosition()->add(0, $this->getEyeHeight(), 0);
                 if($eyePos->distanceSquared($pos) > $maxDistance ** 2){
@@ -3373,7 +3374,7 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
                                         }
 
                                         if($recipe === null){
-                                                //Item renamed
+                                                //Item renamed. it wokrs on creative but on survival? hell nawh..
                                                 if(!$anvilInventory->onRename($this, $packet->output[0])){
                                                         $this->getServer()->getLogger()->debug($this->getName()." failed to rename an item in an anvil");
                                                         $this->inventory->sendContents($this);
