@@ -1,6 +1,6 @@
 ## NeoNite
 
-_Uniting the player, an vibecoded PMMP 2 that support MCPE 0.14.0 up to 1.1.7_
+_Uniting the player, an vibecoded PMMP Api 2.0.0 that support MCPE 0.14.0 up to 1.1.7_
 
 ## Requirement
 
