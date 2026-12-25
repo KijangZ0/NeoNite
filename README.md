@@ -5,3 +5,5 @@ _Uniting the player, an vibecoded PMMP Api 2.0.0 that support MCPE 0.14.0 up to 
 ## Requirement
 
  - PHP 7.0.x(just like other multiversion api)
+
+_feel free to fork this API ^^!_
