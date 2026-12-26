@@ -1225,6 +1225,7 @@ class Level implements ChunkManager, Metadatable{
                 if($this->provider instanceof BaseLevelProvider){
                         $this->provider->saveLevelData();
                 }
+                $this->server->getLogger()->debug("World is auto saved");
 
                 return true;
         }
