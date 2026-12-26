@@ -250,6 +250,13 @@ class PlayerInventory extends BaseInventory{
                                 }
                         }
                 }
+
+                if($holder instanceof Player and ($target === $holder or (is_array($target) and in_array($holder, $target, true)))){
+                        //the holder is being told what it holds: keep its
+                        //own-entity action-button tag (the 1.0/1.1 "Fish"
+                        //button) in step with the item
+                        $holder->sendHeldItemInteractTag();
+                }
         }
 
         public function onSlotChange($index, $before, $send){
