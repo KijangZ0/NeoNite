@@ -301,6 +301,38 @@ final class ProtocolInfo{
         const CAP_SOUND_RENUMBERED = 0b10000000000000000000000000000000000000;
 
         /**
+         * 1.0 renumbered the particle type ids that ride inside the
+         * EVENT_ADD_PARTICLE_MASK event id (smoke 3 -> 4, explode 4 -> 5,
+         * ...). The engine's particle classes speak the 0.14-0.16 table,
+         * so the id has to be translated before it reaches these clients -
+         * otherwise they render a different particle than the 0.14-0.16
+         * players standing next to them ("particle mismatch").
+         */
+        const CAP_PARTICLE_RENUMBERED = 0b1000000000000000000000000000000000000000000000;
+
+        /**
+         * 1.0 and 1.1 clients only show the interact action button ("Ride"
+         * on a boat, ...) after the server acknowledges their entity
+         * mouseover: the client sends InteractPacket ACTION_MOUSEOVER and
+         * waits for the same packet back, plus the interactive-tag metadata
+         * that carries the button text. 0.14-0.16 clients draw the button
+         * entirely on their own.
+         */
+        const CAP_MOUSEOVER_ACK = 0b10000000000000000000000000000000000000000000000;
+
+        /**
+         * 1.0 and 1.1 clients are unreliable animation peers: they attach no
+         * AnimatePacket to many of their clicks (attack, start mining, block
+         * place), and they do not reliably render their own swing locally
+         * either - the acting client needs the animation echoed back to show
+         * it. The server therefore synthesizes the arm swing for every such
+         * click (Player::broadcastArmSwing) and relays whatever the client
+         * does send back to itself. 0.14-0.16 clients both send the packet
+         * and animate locally, so they are rebroadcast the usual way.
+         */
+        const CAP_SERVER_SWING = 0b100000000000000000000000000000000000000000000000;
+
+        /**
          * 1.0 and 1.1 LevelSoundEvent carries extraData where 0.16 carried
          * volume, and their sound enum is the 1.0 numbering (1.1 adds entries).
          */
