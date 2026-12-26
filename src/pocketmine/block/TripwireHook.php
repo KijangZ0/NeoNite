@@ -39,6 +39,5 @@ class TripwireHook extends Solid {
 
     public function getResistance(){
         return 0;
-    }
-    
+    }    
 }
