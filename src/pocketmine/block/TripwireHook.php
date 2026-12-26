@@ -21,6 +21,10 @@
 
 namespace pocketmine\block;
 
+use pocketmine\entity\Entity;
+use pocketmine\item\Item;
+use pocketmine\Player;
+
 class TripwireHook extends Solid {
 
     protected $id = self::TRIPWIRE_HOOK;
