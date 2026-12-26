@@ -1700,7 +1700,13 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
                         $bb = clone $this->boundingBox;
                         $bb->maxY = $bb->minY + 0.5;
                         $bb->minY -= 1;
-                        if(count($this->level->getCollisionBlocks($bb, true)) > 0){
+                        //stupid hack! force detect lilypad
+                        $bellowPos = new Vector3($this->x, $this->y, $this->z);
+                        $bellow = $this->level->getBlock($bellowPos);
+                        if(count($this->level->getCollisionBlocks($bb, true)) > 0 || $bellow->getId() === 111){
+                                if($bellow->getId() === 8 || $bellow->getId() === 9){
+                                        $this->resetFallDistance();
+                                }
                                 $this->onGround = true;
                         }else{
                                 $this->onGround = false;
@@ -3316,24 +3322,12 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
                                 }
 
                                 $this->craftingType = self::CRAFTING_SMALL;
-
-                                //Every crosshair generation sends MOUSEOVER when the aim
-                                //passes over an entity; it is not an attack and must not
-                                //fall through to the damage code. 1.0/1.1 additionally
-                                //wait for the ack before they draw the action button
-                                //("Ride" on a boat, ...), which nobody else shows them.
                                 if($packet->action === InteractPacket::ACTION_MOUSEOVER){
                                         if($this->getProtocol()->has(NetworkProtocolInfo::CAP_MOUSEOVER_ACK)){
                                                 $this->acknowledgeMouseover($packet->target);
                                         }
                                         break;
                                 }
-
-                                //1.0/1.1 clients are unreliable AnimatePacket senders
-                                //(CAP_SERVER_SWING): synthesize the arm swing on every
-                                //click they make - entity attack, boat attack, air-punch
-                                //and entity interaction alike - or nobody (themselves
-                                //included) ever sees them swing.
                                 if(($packet->action === InteractPacket::ACTION_LEFT_CLICK
                                                 or $packet->action === InteractPacket::ACTION_RIGHT_CLICK)
                                         and $this->getProtocol()->has(NetworkProtocolInfo::CAP_SERVER_SWING)){
@@ -3344,9 +3338,7 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
 
                                 $cancelled = false;
 
-                                if($target instanceof Player and $this->server->getConfigBoolean("pvp", true) === false
-
-                                ){
+                                if($target instanceof Player and $this->server->getConfigBoolean("pvp", true) === false){
                                         $cancelled = true;
                                 }
 
@@ -3398,30 +3390,35 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
                                                 $ev->setCancelled();
                                         }
 
-                                        if($target->attack($ev->getFinalDamage(), $ev) === true){
-                                                $fireAspectL = $item->getEnchantmentLevel(Enchantment::TYPE_WEAPON_FIRE_ASPECT);
-                                                if($fireAspectL > 0){
-                                                        $fireEv = new EntityCombustByEntityEvent($this, $target, $fireAspectL * 4, $ev->getFireProtectL());
-                                                        Server::getInstance()->getPluginManager()->callEvent($fireEv);
-                                                        if(!$fireEv->isCancelled()){
-                                                                $target->setOnFire($fireEv->getDuration());
-                                                        }
+
+                                        //thx to Harry Id/RexFlakes 4 this fix
+                                        $fireAspectL = 0;
+                                        $fireEnchant = $item->getEnchantment(Enchantment::TYPE_WEAPON_FIRE_ASPECT);
+                                        if($fireEnchant !== null){
+                                                $fireAspectL = $fireEnchant->getLevel();
+                                        }
+                                        if($fireAspectL > 0 && !$ev->isCancelled()){
+                                                $fireEv = new EntityCombustByEntityEvent($this, $target, $fireAspectL * 4, $ev->getFireProtectL());
+                                                Server::getInstance()->getPluginManager()->callEvent($fireEv);
+                                                if(!$fireEv->isCancelled()){
+                                                        $target->setOnFire($fireEv->getDuration());
                                                 }
-                                                //Thorns
-                                                if($this->isSurvival()){
-                                                        $ev->createThornsDamage();
-                                                        if($ev->getThornsDamage() > 0){
-                                                                $thornsEvent = new EntityDamageByEntityEvent($target, $this, EntityDamageEvent::CAUSE_ENTITY_ATTACK, $ev->getThornsDamage(), 0);
-                                                                if(!$thornsEvent->isCancelled()){
-                                                                        if($this->attack($thornsEvent->getFinalDamage(), $thornsEvent) === true){
-                                                                                $thornsEvent->useArmors();
-                                                                                $ev->setThornsArmorUse();
-                                                                        }
+                                        }
+                                        if($target->attack($ev->getFinalDamage(), $ev) === true){}
+                                        //Thorns
+                                        if($this->isSurvival()){
+                                                $ev->createThornsDamage();
+                                                if($ev->getThornsDamage() > 0){
+                                                        $thornsEvent = new EntityDamageByEntityEvent($target, $this, EntityDamageEvent::CAUSE_ENTITY_ATTACK, $ev->getThornsDamage(), 0);
+                                                        if(!$thornsEvent->isCancelled()){
+                                                                if($this->attack($thornsEvent->getFinalDamage(), $thornsEvent) === true){
+                                                                        $thornsEvent->useArmors();
+                                                                        $ev->setThornsArmorUse();
                                                                 }
                                                         }
                                                 }
-                                                $ev->useArmors();
                                         }
+                                        $ev->useArmors();
 
                                         if($ev->isCancelled()){
                                                 if($item->isTool() and $this->isSurvival()){
