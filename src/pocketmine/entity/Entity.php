@@ -100,6 +100,26 @@ abstract class Entity extends Location implements Metadatable{
         const DATA_LEAD_HOLDER = 23;
         const DATA_LEAD = 24;
 
+        /**
+         * EID of the entity that owns this one, 0.16-and-up wire key 5
+         * (DATA_OWNER_EID, long). The fishing hook is the entity vanilla
+         * syncs it for: the client's FishHookRenderer draws the reel line
+         * from that player's rod down to the bobber, so a hook spawned
+         * without it flies out with no line at all. The 0.14/0.15 metadata
+         * tables leave the slot undocumented (the references never list a
+         * use), so the property is only written onto wires that know it or
+         * as a best-effort extra, never relied upon by the engine itself.
+         */
+        const DATA_OWNER_EID = 5;
+
+        /**
+         * Interactive tag, 0.16-and-up wire only (the 0.14/0.15 metadata keys
+         * max out at 31): the string a 1.0/1.1 client renders on its action
+         * button while the crosshair is on the entity ("Ride" on a boat).
+         * Written per viewer, never broadcast.
+         */
+        const DATA_INTERACTIVE_TAG = 40;
+
 
         const DATA_FLAG_ONFIRE = 0;
         const DATA_FLAG_SNEAKING = 1;

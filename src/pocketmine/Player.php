@@ -105,6 +105,7 @@ use pocketmine\level\format\FullChunk;
 use pocketmine\level\Level;
 use pocketmine\level\Location;
 use pocketmine\level\Position;
+use pocketmine\level\sound\BowShootSound;
 use pocketmine\level\sound\LaunchSound;
 use pocketmine\math\AxisAlignedBB;
 use pocketmine\math\Vector2;
@@ -185,6 +186,14 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
         const CRAFTING_BIG = 1;
         const CRAFTING_ANVIL = 2;
         const CRAFTING_ENCHANT = 3;
+
+        /**
+         * How long a client-sent AnimatePacket keeps the server from
+         * synthesizing the same swing again (see broadcastArmSwing). A click
+         * and its animation arrive within one batch, so anything shorter than
+         * a quarter second is the same physical swing.
+         */
+        const SWING_SUPPRESS_SECONDS = 0.25;
 
         /** @var SourceInterface */
         protected $interface;
@@ -292,6 +301,37 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
         /** @var FishingHook */
         public $fishingHook = null;
 
+        /**
+         * Entity id the crosshair of a 1.0/1.1 client last hovered over
+         * (CAP_MOUSEOVER_ACK), tracked so the per-viewer interactive tag can
+         * be cleared again when the crosshair leaves the entity.
+         *
+         * @var int
+         */
+        private $interactiveTagEid = 0;
+
+        /**
+         * Interactive tag currently applied to this player's OWN entity for
+         * its held item (CAP_MOUSEOVER_ACK wires): "Fish" while a fishing rod
+         * is held, "" otherwise. A 1.0/1.1 client draws its action button
+         * from this tag whenever the crosshair is not on another entity, so
+         * the rod in hand reads as a Fish button. Tracked so the packet is
+         * only sent when the tag actually changes.
+         *
+         * @var string
+         */
+        private $heldItemTag = "";
+
+        /**
+         * Microtime of the last arm-swing this player produced, whether the
+         * client sent its own AnimatePacket (which the server relayed) or the
+         * server synthesized one (CAP_SERVER_SWING). Used to keep the two
+         * channels from double-triggering the same swing within one click.
+         *
+         * @var float
+         */
+        private $lastArmSwing = 0.0;
+
         /** @var Position[] */
         public $selectedPos = [];
         /** @var Level[] */
@@ -337,6 +377,132 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
                         $this->fishingHook->close();
                 }
                 $this->fishingHook = $entity;
+        }
+
+        /**
+         * Broadcast an arm-swing animation of this player to everyone watching.
+         *
+         * 1.0/1.1 clients (CAP_SERVER_SWING) are unreliable animation
+         * senders: whether they attach an AnimatePacket to a punch or not, the
+         * action packets alone carry no animation, and the acting client does
+         * not reliably render its own swing either. The server therefore
+         * synthesizes the swing for every attack, air-punch, mining tick,
+         * block place and item use - broadcast to the viewers and echoed back
+         * to the actor, so both other players and the 1.0/1.1 player himself
+         * see the arm move.
+         *
+         * The echo only goes to CAP_SERVER_SWING clients: 0.14-0.16 clients
+         * animate their own arm locally and never expected the packet back.
+         *
+         * A client-sent AnimatePacket and this synthesis describe the same
+         * click, so anything the client DID send suppresses the synthesis for
+         * a moment (see $lastArmSwing) instead of double-firing it.
+         */
+        public function broadcastArmSwing(){
+                $now = microtime(true);
+                if($now - $this->lastArmSwing < self::SWING_SUPPRESS_SECONDS){
+                        return;
+                }
+                $this->lastArmSwing = $now;
+
+                $pk = new AnimatePacket();
+                $pk->eid = $this->getId();
+                $pk->action = PlayerAnimationEvent::ARM_SWING;
+                Server::broadcastPacket($this->getViewers(), $pk);
+
+                if($this->getProtocol()->has(NetworkProtocolInfo::CAP_SERVER_SWING)){
+                        //echo the same swing to the actor: a 1.0/1.1 client
+                        //renders its own arm only when the server animates it
+                        $this->dataPacket($pk);
+                }
+        }
+
+        /**
+         * Answer a 1.0/1.1 client's entity mouseover (CAP_MOUSEOVER_ACK).
+         *
+         * These clients draw the interact action button ("Ride" on a boat,
+         * "Feed", ...) only after the server acknowledges the mouseover:
+         * the same InteractPacket goes back to the client, and the entity's
+         * interactive-tag metadata (key 40) carries the button text. The
+         * tag is written per viewer (this packet is never broadcast), so it
+         * never leaks to the other players watching the same entity, and
+         * it is cleared again when the crosshair leaves the entity.
+         *
+         * @param int $target entity id the client hovered over, 0 when none
+         */
+        private function acknowledgeMouseover($target){
+                $echo = new InteractPacket();
+                $echo->action = InteractPacket::ACTION_MOUSEOVER;
+                $echo->target = $target;
+                $this->dataPacket($echo);
+
+                if($this->interactiveTagEid !== 0 and $target !== $this->interactiveTagEid){
+                        $this->sendInteractiveTag($this->interactiveTagEid, "");
+                        $this->interactiveTagEid = 0;
+                }
+
+                if($target !== 0){
+                        $entity = $this->level->getEntity($target);
+                        if($entity instanceof Boat or ($entity instanceof Minecart and $entity->getType() === Minecart::TYPE_NORMAL)){
+                                $this->sendInteractiveTag($target, "Ride");
+                                $this->interactiveTagEid = $target;
+                        }elseif($entity instanceof Player and $entity->isOnline()
+                                        and $entity->getInventory()->getItemInHand()->getId() === Item::FISHING_ROD){
+                                //Vanilla also carries the rod's interact text on the
+                                //rod holder, so a player aiming at them reads "Fish"
+                                $this->sendInteractiveTag($target, "Fish");
+                                $this->interactiveTagEid = $target;
+                        }
+                }
+        }
+
+        /**
+         * Per-viewer interactive tag (button text) for an entity, sent only
+         * to this player: a partial SetEntityDataPacket with the string
+         * metadata at key 40, which these clients render on the action
+         * button they show while the crosshair is on the entity.
+         *
+         * @param int    $eid entity the tag belongs to
+         * @param string $tag button text, "" clears it
+         */
+        private function sendInteractiveTag($eid, $tag){
+                $pk = new SetEntityDataPacket();
+                $pk->eid = $eid;
+                $pk->metadata = [Entity::DATA_INTERACTIVE_TAG => [Entity::DATA_TYPE_STRING, $tag]];
+                $this->dataPacket($pk);
+        }
+
+        /**
+         * Held-item action button for the 1.0/1.1 wires (CAP_MOUSEOVER_ACK).
+         *
+         * A 1.0/1.1 client draws its crosshair action button from the
+         * interactive-tag metadata on the entities it aims at and, while the
+         * crosshair is on no other entity, from the tag on its OWN player:
+         * the vanilla server keeps that own-entity tag set to the held item's
+         * interact text, so a fishing rod in hand reads as a "Fish" button
+         * before the line is ever cast. This mirrors that: the own-entity
+         * tag is set to "Fish" while a rod is held and cleared when the item
+         * changes, one packet per change and nothing on the older wires.
+         *
+         * Called from wherever the held item can change: the client's hotbar
+         * switch (MOB_EQUIPMENT_PACKET), the inventory's held-item refresh
+         * (give, craft, pickup, creative) and the join sequence.
+         *
+         * @return void
+         */
+        public function sendHeldItemInteractTag(){
+                if(!$this->getProtocol()->has(NetworkProtocolInfo::CAP_MOUSEOVER_ACK)){
+                        return;
+                }
+
+                $tag = ($this->inventory->getItemInHand()->getId() === Item::FISHING_ROD) ? "Fish" : "";
+
+                if($tag === $this->heldItemTag){
+                        return;
+                }
+
+                $this->heldItemTag = $tag;
+                $this->sendInteractiveTag($this->getId(), $tag);
         }
 
         public function getItemInHand(){
@@ -1045,6 +1211,7 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
 
                 $this->inventory->sendContents($this);
                 $this->inventory->sendArmorContents($this);
+                $this->sendHeldItemInteractTag();
         }
 
         protected function orderChunks(){
@@ -1785,7 +1952,7 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
 
                                         if($this->fishingHook instanceof FishingHook){
                                                 if($this->distance($this->fishingHook) > 33 or $this->inventory->getItemInHand()->getId() !== Item::FISHING_ROD){
-                                                        $this->setFishingHook();
+                                                        $this->unlinkHookFromPlayer();
                                                 }
                                         }
                                 }
@@ -2026,7 +2193,6 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
 
         }
 
-		//just making mobile player can interact like on vanilla
         public function canInteract(Vector3 $pos, $maxDistance, $maxDiff = M_PI){
                 $eyePos = $this->getPosition()->add(0, $this->getEyeHeight(), 0);
                 if($eyePos->distanceSquared($pos) > $maxDistance ** 2){
@@ -2554,6 +2720,10 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
                                  */
                                 $this->inventory->setHeldItemIndex($packet->selectedSlot, false, $packet->slot);
 
+                                //the held item may just have changed (1.0/1.1 keep
+                                //their own-entity action button tag in step with it)
+                                $this->sendHeldItemInteractTag();
+
                                 $this->setDataFlag(self::DATA_FLAGS, self::DATA_FLAG_ACTION, false);
                                 break;
                         case ProtocolInfo::USE_ITEM_PACKET:
@@ -2567,6 +2737,13 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
 
                                 if($packet->face >= 0 and $packet->face <= 5){ //Use Block, place
                                         $this->setDataFlag(self::DATA_FLAGS, self::DATA_FLAG_ACTION, false);
+
+                                        // every block click is a swing on these wires: placing,
+                                        // interacting with a door or chest included, whether
+                                        // the use itself succeeds or not
+                                        if($this->getProtocol()->has(NetworkProtocolInfo::CAP_SERVER_SWING)){
+                                                $this->broadcastArmSwing();
+                                        }
 
                                         if(!$this->canInteract($blockVector->add(0.5, 0.5, 0.5), 13) or $this->isSpectator()){
 
@@ -2615,6 +2792,13 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
                                                 $item = $this->inventory->getItemInHand();
                                         }
 
+                                        // rod casts, thrown projectiles and such swing the
+                                        // arm; starting to eat a consumable does not (the
+                                        // client plays its own eating animation instead)
+                                        if($this->getProtocol()->has(NetworkProtocolInfo::CAP_SERVER_SWING) and !$item->canBeConsumed()){
+                                                $this->broadcastArmSwing();
+                                        }
+
                                         $ev = new PlayerInteractEvent($this, $item, $aimPos, $packet->face, PlayerInteractEvent::RIGHT_CLICK_AIR);
 
                                         $this->server->getPluginManager()->callEvent($ev);
@@ -2632,7 +2816,7 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
                                                 }
                                                 if(!$ev->isCancelled()){
                                                         if($this->isFishing()){
-                                                                $this->setFishingHook();
+                                                                $this->unlinkHookFromPlayer();
                                                         }else{
                                                                 $nbt = new CompoundTag("", [
                                                                         "Pos" => new ListTag("Pos", [
@@ -2655,6 +2839,13 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
                                                                 $this->fishingHook = new FishingHook($this->chunk, $nbt, $this);
                                                                 $this->fishingHook->setMotion($this->fishingHook->getMotion()->multiply($f));
                                                                 $this->fishingHook->spawnToAll();
+                                                                //The clients only draw the reel line from the hook to
+                                                                //the rod-holding player once they receive the
+                                                                //FISH_HOOK_POSITION event for the hook's entity id
+                                                                //(linkHookToPlayer broadcasts it to every player in
+                                                                //the level). Without it the hook flies out bare.
+                                                                $this->linkHookToPlayer($this->fishingHook);
+                                                                $this->level->addSound(new LaunchSound($this), $this->getViewers());
                                                         }
                                                 }
                                         }elseif($item->getId() === Item::SNOWBALL){
@@ -2840,6 +3031,11 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
                                                                         $this->level->broadcastLevelEvent($pos, LevelEventPacket::EVENT_BLOCK_START_BREAK, (int) (65535 / $breakTime));
                                                                 }
                                                         }
+                                                        if($this->getProtocol()->has(NetworkProtocolInfo::CAP_SERVER_SWING)){
+                                                                // starting to mine swings the arm once; the
+                                                                // CONTINUE_BREAK ticks below keep it going
+                                                                $this->broadcastArmSwing();
+                                                        }
                                                         $this->lastBreak = microtime(true);
                                                 }else{
                                                         $this->inventory->sendHeldItem($this);
@@ -2860,6 +3056,13 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
                                                 if($this->getProtocol()->has(NetworkProtocolInfo::CAP_BLOCK_BREAK_EVENTS)){
                                                         $block = $this->level->getBlock($pos);
                                                         $this->level->broadcastLevelEvent($pos, LevelEventPacket::EVENT_PARTICLE_PUNCH_BLOCK, $block->getId() | ($block->getDamage() << 8) | ($packet->face << 16));
+
+                                                        // each mining tick keeps swinging the arm on
+                                                        // these wires; the suppression window in
+                                                        // broadcastArmSwing paces it to the vanilla rate
+                                                        if($this->getProtocol()->has(NetworkProtocolInfo::CAP_SERVER_SWING)){
+                                                                $this->broadcastArmSwing();
+                                                        }
                                                 }
                                                 break;
                                         case PlayerActionPacket::ACTION_RELEASE_ITEM:
@@ -2932,7 +3135,7 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
                                                                                         $ev->getProjectile()->kill();
                                                                                 }else{
                                                                                         $ev->getProjectile()->spawnToAll();
-                                                                                        $this->level->addSound(new LaunchSound($this), $this->getViewers());
+                                                                                        $this->level->addSound(new BowShootSound($this), $this->getViewers());
                                                                                 }
                                                                         }else{
                                                                                 $ev->getProjectile()->spawnToAll();
@@ -3067,6 +3270,12 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
                                 }
                                 $this->craftingType = self::CRAFTING_SMALL;
 
+                                // creative instant-break is a click too: it swings the arm
+                                // on the wires that carry no animation of their own
+                                if($this->getProtocol()->has(NetworkProtocolInfo::CAP_SERVER_SWING)){
+                                        $this->broadcastArmSwing();
+                                }
+
                                 $vector = new Vector3($packet->x, $packet->y, $packet->z);
 
                                 $item = $this->inventory->getItemInHand();
@@ -3108,6 +3317,29 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
 
                                 $this->craftingType = self::CRAFTING_SMALL;
 
+                                //Every crosshair generation sends MOUSEOVER when the aim
+                                //passes over an entity; it is not an attack and must not
+                                //fall through to the damage code. 1.0/1.1 additionally
+                                //wait for the ack before they draw the action button
+                                //("Ride" on a boat, ...), which nobody else shows them.
+                                if($packet->action === InteractPacket::ACTION_MOUSEOVER){
+                                        if($this->getProtocol()->has(NetworkProtocolInfo::CAP_MOUSEOVER_ACK)){
+                                                $this->acknowledgeMouseover($packet->target);
+                                        }
+                                        break;
+                                }
+
+                                //1.0/1.1 clients are unreliable AnimatePacket senders
+                                //(CAP_SERVER_SWING): synthesize the arm swing on every
+                                //click they make - entity attack, boat attack, air-punch
+                                //and entity interaction alike - or nobody (themselves
+                                //included) ever sees them swing.
+                                if(($packet->action === InteractPacket::ACTION_LEFT_CLICK
+                                                or $packet->action === InteractPacket::ACTION_RIGHT_CLICK)
+                                        and $this->getProtocol()->has(NetworkProtocolInfo::CAP_SERVER_SWING)){
+                                        $this->broadcastArmSwing();
+                                }
+
                                 $target = $this->level->getEntity($packet->target);
 
                                 $cancelled = false;
@@ -3136,12 +3368,6 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
                                         if($target instanceof Animal and $this->getInventory()->getItemInHand()){
                                                 //TODO: Feed
                                         }
-                                        break;
-                                }
-
-                                //0.16 sends MOUSEOVER whenever the crosshair passes over an entity;
-                                //it is not an attack and must not fall through to the damage code.
-                                if($packet->action === InteractPacket::ACTION_MOUSEOVER){
                                         break;
                                 }
 
@@ -3233,6 +3459,20 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
                                 $pk->eid = $this->getId();
                                 $pk->action = $ev->getAnimationType();
                                 Server::broadcastPacket($this->getViewers(), $pk);
+
+                                if($pk->action === PlayerAnimationEvent::ARM_SWING){
+                                        // the client animated this swing itself, so the
+                                        // server must not synthesize another one for the
+                                        // same click (broadcastArmSwing)
+                                        $this->lastArmSwing = microtime(true);
+
+                                        if($this->getProtocol()->has(NetworkProtocolInfo::CAP_SERVER_SWING)){
+                                                // 1.0/1.1 clients do not reliably render their
+                                                // own swing locally: echo the animation back
+                                                // to the actor so his arm visibly moves
+                                                $this->dataPacket($pk);
+                                        }
+                                }
                                 break;
                         case ProtocolInfo::SET_HEALTH_PACKET: //Not used
                                 break;
@@ -3374,7 +3614,7 @@ class Player extends Human implements CommandSender, InventoryHolder, ChunkLoade
                                         }
 
                                         if($recipe === null){
-                                                //Item renamed. it wokrs on creative but on survival? hell nawh..
+                                                //Item renamed
                                                 if(!$anvilInventory->onRename($this, $packet->output[0])){
                                                         $this->getServer()->getLogger()->debug($this->getName()." failed to rename an item in an anvil");
                                                         $this->inventory->sendContents($this);
