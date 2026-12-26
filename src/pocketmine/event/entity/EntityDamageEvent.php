@@ -319,7 +319,7 @@ class EntityDamageEvent extends EntityEvent implements Cancellable{
 		if($this->thornsLevel !== []){
 			$this->thornsArmor = array_rand($this->thornsLevel);
 			$thornsL = $this->thornsLevel[$this->thornsArmor];
-			if(mt_rand(1, 100) < $thornsL * 15){
+			if(mt_rand(1, 20) < $thornsL * 15){
 				$this->thornsDamage = mt_rand(1, 4);
 			}
 		}
